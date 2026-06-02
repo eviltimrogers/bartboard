@@ -1,8 +1,9 @@
 mod gtfs_rt;
+mod planner;
 
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Local, Utc};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyModifiers},
@@ -17,11 +18,32 @@ use std::io::{self, Stdout, Write as _};
 use std::time::{Duration, Instant};
 
 const BART_TRIP_UPDATES_URL: &str = "http://api.bart.gov/gtfsrt/tripupdate.aspx";
+pub(crate) const BART_TRIP_UPDATES_URL_PUB: &str = BART_TRIP_UPDATES_URL;
 const BOARD_ORANGE: Color = Color::Rgb {
     r: 255,
     g: 112,
     b: 24,
 };
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "bartboard",
+    about = "Show upcoming BART departures from the GTFS-Realtime trip updates feed.",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    board: Args,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Plan a direct (no-transfer) journey between two stations.
+    Plan(planner::PlanArgs),
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -82,7 +104,13 @@ struct DisplayRow {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let cli = Cli::parse();
+
+    if let Some(Command::Plan(plan_args)) = &cli.command {
+        return planner::run_plan(plan_args);
+    }
+
+    let args = cli.board;
 
     if args.limit == 0 {
         return Err(anyhow!("--limit must be greater than zero"));
@@ -458,7 +486,7 @@ fn truncate(text: &str, max_width: usize) -> String {
     truncated
 }
 
-fn fetch_trip_updates(feed_url: &str) -> Result<FeedMessage> {
+pub(crate) fn fetch_trip_updates(feed_url: &str) -> Result<FeedMessage> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -618,7 +646,7 @@ fn write_row<'a>(
     Ok(())
 }
 
-fn resolve_station(input: &str) -> Result<String> {
+pub(crate) fn resolve_station(input: &str) -> Result<String> {
     let normalized = normalize_station_id(input);
     let station_code = station_code_for_stop(&normalized);
 
@@ -664,7 +692,7 @@ fn format_station(station_id: &str, codes: bool) -> String {
     }
 }
 
-fn display_station(station_id: &str) -> &str {
+pub(crate) fn display_station(station_id: &str) -> &str {
     let station_code = station_code_for_stop(station_id);
     station_name(&station_code).unwrap_or(station_id)
 }
@@ -676,7 +704,7 @@ fn station_name(station_id: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-fn station_code_for_stop(stop_id: &str) -> String {
+pub(crate) fn station_code_for_stop(stop_id: &str) -> String {
     let normalized = normalize_station_id(stop_id);
 
     if station_name(&normalized).is_some() {
@@ -690,7 +718,7 @@ fn station_code_for_stop(stop_id: &str) -> String {
         .unwrap_or(normalized)
 }
 
-fn format_route(route_id: &str) -> String {
+pub(crate) fn format_route(route_id: &str) -> String {
     ROUTES
         .iter()
         .find(|(id, _)| *id == route_id)
